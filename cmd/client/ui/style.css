@@ -1,0 +1,41 @@
+:root { color-scheme: light; font-family: "Segoe UI", sans-serif; color: #17283e; background: #edf2f6; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; min-height: 100vh; }
+header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; background: #142a42; color: white; }
+h1 { margin: 0 auto 0 0; font-size: 22px; }
+h2 { margin: 0 0 12px; font-size: 17px; }
+main { padding: 0 20px 20px; }
+#status { display: block; min-height: 32px; padding: 6px 24px; color: #34516a; }
+#status.error { color: #a12432; }
+#workspace { display: grid; grid-template-columns: minmax(225px, 28%) 1fr; gap: 16px; align-items: start; }
+aside { display: grid; gap: 12px; }
+section, .login { background: white; border: 1px solid #d5dfe8; border-radius: 12px; padding: 14px; }
+.login { max-width: 360px; margin: 40px auto; }
+form { display: grid; gap: 8px; }
+label { display: grid; gap: 4px; font-size: 13px; }
+input, button, select, textarea { font: inherit; color: inherit; border: 1px solid #bbcad8; border-radius: 7px; padding: 6px 9px; }
+input, select, textarea { width: 100%; min-width: 0; background: white; }
+button { background: #f0f5f9; cursor: pointer; }
+button:hover { background: #e2edf5; }
+button:disabled { opacity: .48; cursor: default; }
+.primary, .active { background: #126865; color: white; border-color: #126865; }
+.primary:hover, .active:hover { background: #0e5553; }
+.row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+#contact-form { flex-wrap: nowrap; }
+ul, ol { margin: 8px 0; padding: 0; list-style: none; }
+li { margin-top: 6px; }
+#contacts li > span { display: block; font-size: 14px; }
+#rooms button { width: 100%; text-align: left; }
+#chat-panel { display: grid; grid-template-rows: auto minmax(140px, 1fr) auto auto; min-height: 560px; gap: 10px; height: calc(100vh - 110px); }
+#state { margin: 0 0 10px; color: #49657a; font-size: 13px; }
+#messages { overflow: auto; background: #f5f8fa; border-radius: 8px; padding: 10px; }
+.message { background: white; border: 1px solid #dfe8ee; border-radius: 8px; padding: 8px 12px; width: fit-content; max-width: 94%; }
+.message.mine { margin-left: auto; background: #e5f4ed; }
+.message small { display: block; margin-bottom: 4px; color: #49657a; }
+.message p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.message img { display: block; object-fit: contain; max-width: 280px; max-height: 180px; margin-bottom: 6px; }
+.progress-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px 12px; }
+.progress-list label { color: #49657a; }
+progress { width: 100%; accent-color: #126865; }
+#file-name { font-size: 13px; overflow-wrap: anywhere; }

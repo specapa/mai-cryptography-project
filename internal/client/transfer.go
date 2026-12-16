@@ -117,6 +117,21 @@ func (t *Transfer) Cancel(id int64, stage string) {
 	}
 }
 
+func (t *Transfer) Disconnect() {
+	t.mu.Lock()
+	rooms := make([]int64, 0, len(t.rooms))
+	for id := range t.rooms {
+		rooms = append(rooms, id)
+	}
+	clear(t.rooms)
+	t.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for _, id := range rooms {
+		_ = t.API.Leave(ctx, id, false)
+	}
+}
+
 func (t *Transfer) Send(id int64, part chat.Part) error {
 	if len(part.Data) > chat.ChunkSize*chat.MaxChunks {
 		return errors.New("Размер файла превышает 32 МиБ")

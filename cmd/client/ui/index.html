@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Секретные чаты</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header><h1>Секретные чаты</h1><span id="account"></span><button id="logout" hidden>Выйти</button></header>
+  <output id="status" role="status"></output>
+  <main>
+    <form id="auth" class="login">
+      <h2>Вход</h2>
+      <label>Сервер <input name="address" value="http://127.0.0.1:8080" required></label>
+      <label>Логин <input name="login" maxlength="40" autocomplete="username" required></label>
+      <label>Пароль <input name="password" type="password" autocomplete="current-password" required></label>
+      <div class="row"><button class="primary">Войти</button><button type="button" id="register">Регистрация</button></div>
+    </form>
+    <div id="workspace" hidden>
+      <aside>
+        <section>
+          <h2>Контакты</h2>
+          <form id="contact-form" class="row"><input name="login" aria-label="Логин контакта" placeholder="Логин" maxlength="40" required><button>Добавить</button></form>
+          <ul id="contacts"></ul>
+        </section>
+        <section>
+          <h2>Чаты</h2>
+          <ul id="rooms"></ul>
+          <form id="create">
+            <label>Собеседник <select name="peer" required></select></label>
+            <label>Алгоритм <select name="algorithm"><option>Camellia</option><option>MacGuffin</option></select></label>
+            <label>Режим <select name="mode"><option value="1">CBC</option><option value="0">ECB</option><option value="2">PCBC</option><option value="3">CFB</option><option value="4">OFB</option><option value="5">CTR</option><option value="6">Random Delta</option></select></label>
+            <label>Набивка <select name="padding"><option value="2">PKCS7</option><option value="0">Zeros</option><option value="1">ANSI X.923</option><option value="3">ISO 10126</option></select></label>
+            <button>Создать чат</button>
+          </form>
+        </section>
+      </aside>
+      <section id="chat-panel" hidden>
+        <div class="chat-header">
+          <h2 id="peer"></h2>
+          <p id="state"></p>
+          <div class="row">
+            <button id="join">Подключиться</button>
+            <button id="leave">Отключиться</button>
+            <button id="leave-both">Отключить обоих</button>
+            <button id="close">Закрыть чат</button>
+          </div>
+        </div>
+        <ol id="messages" aria-label="История сообщений"></ol>
+        <div class="progress-list">
+          <label>Шифрование <progress id="encrypt" max="1" value="0"></progress></label>
+          <label>Передача <progress id="send" max="1" value="0"></progress></label>
+          <label>Получение <progress id="receive" max="1" value="0"></progress></label>
+          <label>Расшифрование <progress id="decrypt" max="1" value="0"></progress></label>
+          <button id="cancel-send">Отменить отправку</button>
+          <button id="cancel-receive">Приостановить получение</button>
+        </div>
+        <form id="message-form">
+          <textarea name="text" aria-label="Сообщение" placeholder="Сообщение" rows="2"></textarea>
+          <div class="row">
+            <button type="button" id="choose">Выбрать файл</button>
+            <span id="file-name"></span>
+            <button type="button" id="clear" hidden>Убрать файл</button>
+            <button id="submit-message" class="primary">Отправить</button>
+          </div>
+        </form>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
