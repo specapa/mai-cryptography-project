@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"sync/atomic"
 )
 
 func (c *SymmetricContext) encryptBlocks(ctx context.Context, blocks [][]byte) ([][]byte, error) {
@@ -229,52 +230,40 @@ type blockFn func([]byte) ([]byte, error)
 
 func mapParallel(ctx context.Context, in [][]byte, fn blockFn) ([][]byte, error) {
 	out := make([][]byte, len(in))
-	if len(in) == 0 {
-		return out, nil
-	}
-	workers := runtime.GOMAXPROCS(0)
-	if workers < 1 {
-		workers = 1
-	}
-	if workers > len(in) {
-		workers = len(in)
-	}
-	idx := make(chan int)
-	errCh := make(chan error, workers)
+	work, cancel := context.WithCancel(ctx)
+	defer cancel()
+	workers := min(runtime.GOMAXPROCS(0), len(in))
+	var next atomic.Int64
+	var firstError error
+	var stop sync.Once
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for i := range idx {
-				if err := ctx.Err(); err != nil {
-					errCh <- err
+			for work.Err() == nil {
+				i := next.Add(1) - 1
+				if i >= int64(len(in)) {
 					return
 				}
 				res, err := fn(in[i])
 				if err != nil {
-					errCh <- err
+					stop.Do(func() {
+						firstError = err
+						cancel()
+					})
 					return
 				}
 				out[i] = res
 			}
 		}()
 	}
-	go func() {
-		defer close(idx)
-		for i := range in {
-			select {
-			case <-ctx.Done():
-				return
-			case idx <- i:
-			}
-		}
-	}()
 	wg.Wait()
-	select {
-	case err := <-errCh:
-		return nil, err
-	default:
-		return out, nil
+	if firstError != nil {
+		return nil, firstError
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

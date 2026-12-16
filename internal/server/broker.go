@@ -44,7 +44,9 @@ func (b *broker) queue(session, user string) (string, error) {
 }
 
 func (b *broker) delete(session, user string) {
-	_, _ = b.channel.QueueDelete(queueName(session, user), false, false, false)
+	if name, err := b.queue(session, user); err == nil {
+		_, _ = b.channel.QueueDelete(name, false, false, false)
+	}
 }
 
 func (b *broker) publish(ctx context.Context, user string, fragment chat.Fragment) error {
