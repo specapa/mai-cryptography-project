@@ -1,3 +1,10 @@
+# Как пользоваться?
+
+1. Скачать последний [release](https://github.com/specapa/mai-cryptography-project/releases/latest)
+2. В качестве сервера использовать `https://chat.smotryashiy.ru`
+
+# Как собрать локально?
+
 Из корня проекта. Go 1.25.5+, Docker Compose.
 
 Windows (PowerShell, WebView2 Runtime)
