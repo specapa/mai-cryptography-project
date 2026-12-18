@@ -99,7 +99,20 @@ summary { list-style: none; }
 .message button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 #latest { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); color: var(--accent); box-shadow: 0 2px 12px #163a5226; }
 .progress-list { display: flex; align-items: center; gap: 10px; }
-.progress-list label { flex: 1; }
+.transfer-panel { flex: 1; }
+.meters { display: flex; gap: 10px; }
+.meters label { flex: 1; }
+#transfers { max-height: min(85px, 16vh); overflow-y: auto; }
+@media (max-width: 930px) {
+  .meters { flex-wrap: wrap; }
+  .meters label { flex-basis: 45%; }
+  #transfers { max-height: 55px; }
+}
+.transfer { display: grid; grid-template-columns: minmax(70px, 1fr) 2fr; gap: 3px 10px; align-items: center; padding: 3px; font-size: 13px; }
+.transfer strong { font-size: 13px; }
+.transfer span { color: var(--accent); }
+.transfer:is([data-state="cancelled"],[data-state="failed"],[data-state="offline"]) span { color: #ad293e; }
+.transfer:is([data-state="waiting"],[data-state="expired"],[data-state="paused"],[data-state="pending"]) span { color: #935900; }
 progress { width: 100%; accent-color: var(--accent); }
 #message-form { border-top: 1px solid var(--line); }
 textarea, #file-name { flex: 1; resize: none; }

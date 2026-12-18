@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"mai-cryptography-project/internal/client"
+
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -36,6 +38,11 @@ func main() {
 		log.Fatal(err)
 	}
 	defer db.Close()
+	lifetime, stop := context.WithCancel(context.Background())
+	defer stop()
+	if err := client.StartMaintenance(lifetime, db); err != nil {
+		log.Fatal(err)
+	}
 	db.SetMaxOpenConns(1)
 	ui, err := fs.Sub(assets, "ui")
 	if err != nil {

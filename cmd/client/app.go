@@ -40,7 +40,9 @@ func (a *App) Login(address, login, password string) error {
 	defer a.mu.Unlock()
 	ctx, cancel := context.WithCancel(a.ctx)
 	a.transfer = client.NewTransfer(ctx, api, history, login, func(update client.Progress) {
-		runtime.EventsEmit(a.ctx, "progress", update)
+		if ctx.Err() == nil {
+			runtime.EventsEmit(a.ctx, "progress", update)
+		}
 	})
 	a.cancel = cancel
 	return nil
@@ -114,12 +116,20 @@ func (a *App) Leave(room int64, action string) error {
 	return t.Leave(room, action == "both", action == "close")
 }
 
-func (a *App) History(room int64) ([]client.Message, error) {
+func (a *App) Pending() ([]client.Progress, error) {
 	t, err := a.session()
 	if err != nil {
 		return nil, err
 	}
-	return t.History.List(room)
+	return t.History.Pending()
+}
+
+func (a *App) History(room, after int64) ([]client.Message, error) {
+	t, err := a.session()
+	if err != nil {
+		return nil, err
+	}
+	return t.History.ListAfter(room, after)
 }
 
 func (a *App) ChooseFile() (string, error) {

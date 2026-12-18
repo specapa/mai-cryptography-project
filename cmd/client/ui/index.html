@@ -59,6 +59,7 @@
             <h2 id="peer"></h2>
             <div id="presence"></div>
             <small id="state"></small>
+            <small class="waiting" id="pause-state" role="status"></small>
           </div>
           <button id="join" class="primary">Подключиться</button>
           <button id="leave">Отключиться</button>
@@ -79,10 +80,15 @@
           <button id="latest" hidden>↓ К последнему сообщению</button>
         </div>
         <div class="progress-list" hidden>
-          <label>Шифрование <progress id="encrypt" max="1" value="0"></progress></label>
-          <label>Передача <progress id="send" max="1" value="0"></progress></label>
-          <label>Получение <progress id="receive" max="1" value="0"></progress></label>
-          <label>Расшифрование <progress id="decrypt" max="1" value="0"></progress></label>
+          <div class="transfer-panel">
+            <div class="meters">
+              <label hidden>Шифрование <progress id="encrypt" max="1" value="0"></progress></label>
+              <label hidden>Отправка <progress id="send" max="1" value="0"></progress></label>
+              <label hidden>Получение <progress id="receive" max="1" value="0"></progress></label>
+              <label hidden>Расшифрование <progress id="decrypt" max="1" value="0"></progress></label>
+            </div>
+            <div id="transfers" aria-label="Состояние передач"></div>
+          </div>
           <button id="cancel-send">Отменить отправку</button>
         </div>
         <form id="message-form" class="row">

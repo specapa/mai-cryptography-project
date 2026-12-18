@@ -1,17 +1,45 @@
 const byId = id => document.getElementById(id);
 const backend = () => window.go.main.App;
-const stages = ["encrypt", "send", "receive", "decrypt"];
+const sessions = new Map();
 const modeNames = ["ECB", "CBC", "PCBC", "CFB", "OFB", "CTR", "Random Delta"];
 const paddingNames = ["Zeros", "ANSI X.923", "PKCS7", "ISO 10126"];
 const progress = new Map();
+const pauses = new Map();
 let user = "";
 let selected = 0;
 let file = "";
-let rendered = "";
+let historyCursor = 0;
 const drafts = new Map();
 let generation = 0;
 
-function show(text, error = false) {
+let statusSource = null;
+
+function reportError(error, receiving = false, polling = false) {
+  const message = String(error?.message ?? error).trim();
+  if (/\bcontext cancell?ed$/i.test(message)) return;
+
+  const network = /https?:\/\/|context deadline exceeded|timeout|connection (reset|refused|closed)|broken pipe|network is unreachable|unexpected EOF|^EOF$|^50[234]\b|bad gateway|service unavailable|<html|<!doctype/i;
+  if (network.test(message)) {
+    let interrupted = receiving || (selected !== 0 && statusSource === selected);
+    for (const p of polling ? progress.values() : []) {
+      if (p.Direction !== "in" || !active.has(p.Stage) || pauses.has(p.Room)) continue;
+      p.Stage = "offline";
+      if (p.Room === selected) interrupted = true;
+    }
+    show(interrupted
+      ? "Соединение прервано. Получение файла остановлено."
+      : "Не удалось связаться с сервером. Проверьте подключение.", true);
+    statusSource = interrupted ? selected : 0;
+    if (interrupted) updateProgress();
+    return;
+  }
+
+  const readable = /^[А-ЯЁа-яё][^<>\r\n]{0,180}$/.test(message);
+  show(readable ? message : "Не удалось выполнить операцию. Повторите попытку.", true);
+}
+
+function show(text, error = false, notice = null) {
+  statusSource = notice;
   const dialog = byId("settings");
   (dialog.open ? dialog : document.body).append(byId("status"));
   byId("status").textContent = text;
@@ -31,7 +59,7 @@ async function run(action) {
   try {
     await action();
   } catch (error) {
-    show(String(error), true);
+    reportError(error);
   }
 }
 
@@ -61,6 +89,10 @@ byId("auth").onsubmit = event => {
     byId("auth").hidden = true;
     byId("workspace").hidden = false;
     byId("logout").hidden = false;
+    const session = generation;
+    const pending = await backend().Pending();
+    if (session !== generation) return;
+    for (const p of pending || []) progress.set(transferKey(p), p);
     await refresh();
   });
 };
@@ -72,9 +104,12 @@ byId("register").onclick = () => run(async () => {
 byId("logout").onclick = () => run(async () => {
   await backend().Logout();
   user = "";
+  show("");
   generation++;
   selected = 0;
   progress.clear();
+  pauses.clear();
+  sessions.clear();
   drafts.clear();
   directoryKey = "";
   byId("contacts").replaceChildren();
@@ -90,13 +125,12 @@ byId("logout").onclick = () => run(async () => {
   byId("chat-panel").hidden = true;
   byId("account").textContent = "";
   byId("messages").replaceChildren();
-  rendered = "";
+  historyCursor = 0;
 });
 
 let directoryKey = "";
 let contactsOpen = false;
 let following = true;
-let historyRequest = 0;
 
 function filterList() {
   const query = byId("search").value.trim().toLowerCase();
@@ -220,7 +254,7 @@ function selectRoom(id) {
     }
     selected = id;
     byId("chat-panel").hidden = true;
-    rendered = "";
+    historyCursor = 0;
     byId("messages").replaceChildren();
     input.value = drafts.get(id) || "";
     chooseFile("");
@@ -235,11 +269,26 @@ async function refresh() {
   const currentGeneration = generation;
   const [contacts, rooms] = await Promise.all([backend().Contacts(), backend().Rooms()]);
   if (request !== refreshRequest || currentGeneration !== generation || !user) return;
+  if (statusSource !== null) show("");
+  for (const p of progress.values()) {
+    if (p.Stage === "offline") p.Stage = "waiting";
+  }
+  const current = new Map((rooms || []).map(room => [room.ID, room]));
+  for (const id of pauses.keys()) {
+    if (!current.get(id)?.Connected) pauses.delete(id);
+  }
+  sessions.clear();
+  for (const room of current.values()) sessions.set(room.ID, room.Session);
+  for (const [key, p] of progress) {
+    const room = current.get(p.Room);
+    if (!room?.Connected || room.Session !== p.Session) progress.delete(key);
+  }
   renderDirectory(contacts || [], rooms || []);
   const room = (rooms || []).find(room => room.ID === selected);
   byId("chat-panel").hidden = !room;
   byId("empty").hidden = !!room;
   if (!room) {
+    if (statusSource === selected) show("");
     selected = 0;
     return;
   }
@@ -252,9 +301,10 @@ async function refresh() {
   byId("state").textContent = [options.Algorithm, modeNames[options.Mode], paddingNames[options.Padding]].join(" · ");
   byId("join").hidden = room.Connected;
   byId("resume").hidden = byId("leave").hidden = !room.Connected;
+  updatePause();
   byId("leave-both").disabled = !room.Connected && !room.PeerConnected;
   byId("submit-message").disabled = !room.Connected || !room.PeerConnected;
-  await history(room.ID, currentGeneration);
+  await loadMessages(room.ID, currentGeneration);
 }
 
 const scrollBox = byId("scroll");
@@ -268,25 +318,21 @@ scrollBox.onscroll = () => {
   following = scrollBox.scrollHeight - scrollBox.scrollTop - scrollBox.clientHeight < 32;
   byId("latest").hidden = following;
 };
-// Images arrive asynchronously and the viewport can change during transfers.
+
 const observer = new ResizeObserver(() => {
   if (following) toBottom();
 });
 observer.observe(scrollBox);
 observer.observe(byId("messages"));
 
-async function history(room, currentGeneration = generation) {
-  const request = ++historyRequest;
-  const messages = await backend().History(room) || [];
-  if (request !== historyRequest || room !== selected || currentGeneration !== generation) return;
-  const signature = room + "/" + messages.map(message => message.ID).join("/");
-  if (signature === rendered) return;
-  const stick = !rendered || following;
-  const top = scrollBox.scrollTop;
-  rendered = signature;
-  const list = byId("messages");
-  list.replaceChildren();
+async function loadMessages(room, currentGeneration = generation, sent = false) {
+  const messages = await backend().History(room, historyCursor) || [];
+  if (room !== selected || currentGeneration !== generation) return;
+  const stick = sent || !historyCursor || following;
+  const batch = document.createDocumentFragment();
   for (const message of messages) {
+ 
+    if (message.Cursor <= historyCursor) continue;
     const item = document.createElement("li");
     item.className = "message" + (message.Sender === user ? " mine" : "");
     const meta = document.createElement("small");
@@ -310,10 +356,12 @@ async function history(room, currentGeneration = generation) {
       }
       item.append(button("Сохранить " + message.Name, () => backend().SaveFile(room, message.ID, message.Name)));
     }
-    list.append(item);
+    batch.append(item);
+    historyCursor = message.Cursor;
   }
-  if (stick) toBottom();
-  else scrollBox.scrollTop = top;
+  if (batch.childElementCount) byId("messages").append(batch);
+
+  if (stick && (sent || messages.length)) toBottom();
 }
 
 function chooseFile(path) {
@@ -346,16 +394,15 @@ byId("message-form").onsubmit = event => {
   run(async () => {
     const room = selected;
     const text = event.target.elements.text.value;
-    try {
-      await backend().Send(room, text, file);
-    } finally {
-      clearProgress(room, "encrypt", "send");
-    }
+    const attachment = file;
+    const session = generation;
+    await backend().Send(room, text, attachment);
+    if (session !== generation) return;
     if (drafts.get(room) === text) drafts.delete(room);
     if (selected === room) {
       if (event.target.elements.text.value === text) event.target.reset();
       chooseFile("");
-      await history(room);
+      await loadMessages(room, session, true);
     }
   });
 };
@@ -365,11 +412,26 @@ document.addEventListener("click", event => {
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") byId("actions").open = false;
 });
-byId("resume").onclick = byId("join").onclick = () => run(async () => { await backend().Join(selected); await refresh(); });
+byId("resume").onclick = byId("join").onclick = () => run(async () => {
+  const room = selected;
+  await backend().Join(room);
+  const pause = pauses.get(room);
+  pauses.delete(room);
+  if (selected === room) {
+    updatePause();
+    if (pause && Date.now() - pause.since >= queueLifetime) {
+      show("Пауза длилась не менее 10 минут. Срок хранения некоторых фрагментов мог истечь.");
+    }
+  }
+  await refresh();
+});
 for (const [id, action] of [["leave", "self"], ["leave-both", "both"], ["close", "close"]]) {
   byId(id).onclick = () => run(async () => {
     if (action === "close" && !window.confirm("Закрыть чат для обоих участников?")) return;
-    await backend().Leave(selected, action);
+    const room = selected;
+    await backend().Leave(room, action);
+    pauses.delete(room);
+    for (const [key, p] of progress) if (p.Room === room) progress.delete(key);
     await refresh();
   });
 }
@@ -381,40 +443,143 @@ byId("clear").onclick = () => chooseFile("");
 byId("cancel-send").onclick = () => run(() => backend().Cancel(selected, "send"));
 byId("cancel-receive").onclick = () => run(async () => {
   const room = selected;
-  await backend().Cancel(room, "receive");
-  clearProgress(room, "receive", "decrypt");
-  show("Получение приостановлено");
-});
-
-function clearProgress(room, ...names) {
-  const values = progress.get(room);
-  if (!values) return;
-  for (const name of names) delete values[name];
-  if (room === selected) updateProgress();
-}
-
-function updateProgress() {
-  const values = progress.get(selected) || {};
-  const busy = stage => values[stage] && !values[stage].Error && values[stage].Done < values[stage].Total;
-  document.querySelector(".progress-list").hidden = !stages.some(busy);
-  byId("cancel-send").hidden = !busy("encrypt") && !busy("send");
-  for (const stage of stages) {
-    byId(stage).parentElement.hidden = !busy(stage);
-    byId(stage).max = values[stage]?.Total || 1;
-    byId(stage).value = values[stage]?.Done || 0;
+  pauses.set(room, {state:"pending", since:Date.now()});
+  updatePause();
+  try {
+    await backend().Cancel(room, "receive");
+  } catch (error) {
+    pauses.delete(room);
+    if (room === selected) updatePause();
+    throw error;
   }
+});
+
+function updatePause() {
+  const state = pauses.get(selected)?.state;
+  byId("cancel-receive").hidden = byId("leave").hidden || !!state;
+  byId("pause-state").textContent = state === "pending" ? "Завершаем текущий запрос…" :
+    state === "paused" ? "Получение приостановлено" : "";
+  updateProgress();
 }
 
-window.runtime.EventsOn("progress", value => {
+const queueLifetime = 10 * 60 * 1000;
+const retention = 24 * 60 * 60 * 1000;
+const active = new Set(["encrypt", "send", "receive", "decrypt"]);
+const finished = new Set(["sent", "complete", "stopped", "cancelled", "failed"]);
+const labels = {
+  encrypt: "Шифрование", send: "Отправка", receive: "Получение", decrypt: "Расшифрование",
+  waiting: "Ожидаем новые фрагменты", paused: "Получение приостановлено",
+  pending: "Завершаем текущий запрос…", sent: "Файл отправлен", complete: "Файл получен",
+  stopped: "Отправка отменена", cancelled: "Собеседник отменил отправку файла.",
+  failed: "Не удалось обработать файл", offline: "Соединение прервано. Получение файла остановлено.",
+  expired: "Возможно, срок хранения истёк. Попросите собеседника отправить файл повторно."
+};
+
+function transferKey(p) {
+  return JSON.stringify([p.Room, p.Direction, p.ID]);
+}
+
+function transferState(p, now) {
+  if (finished.has(p.Stage) || p.Direction === "out") return p.Stage;
+  const pause = pauses.get(p.Room);
+  if (pause) return pause.state;
+  if (now - p.Updated >= queueLifetime) return "expired";
+  if (p.Stage === "offline") return "offline";
+  return now - p.Updated >= 20000 ? "waiting" : p.Stage;
+}
+
+function updateProgress(now = Date.now()) {
+  const list = byId("transfers");
+  const rows = [];
+  const meters = {
+    encrypt: {done: 0, total: 0}, send: {done: 0, total: 0},
+    receive: {done: 0, total: 0}, decrypt: {done: 0, total: 0}
+  };
+  for (const [key, p] of progress) {
+    const age = now - p.Updated;
+    if (age >= retention || (finished.has(p.Stage) && age >= (p.Error ? 15000 : 6000))) {
+      progress.delete(key);
+      continue;
+    }
+    if (p.Room !== selected) continue;
+    const state = transferState(p, now);
+    if (active.has(state)) {
+      if (p.Direction === "out") {
+        meters.encrypt.total += p.Total;
+        meters.send.total += p.Total;
+        meters.encrypt.done += p.Done + (state === "send" ? 1 : 0);
+        meters.send.done += p.Done;
+      } else {
+        meters.receive.total += p.Total;
+        meters.decrypt.total += p.Total;
+        meters.receive.done += p.Done;
+        meters.decrypt.done += p.decrypted;
+      }
+      continue;
+    }
+    const row = document.createElement("div");
+    row.className = "transfer";
+    row.dataset.state = state;
+    const name = document.createElement("strong");
+    name.textContent = p.Name || (p.Direction === "out" ? "Отправка" : "Получение");
+    name.title = name.textContent;
+    const label = document.createElement("span");
+    label.textContent = p.Error || labels[state];
+    row.append(name, label);
+    rows.push(row);
+  }
+  list.replaceChildren(...rows);
+  for (const [stage, counts] of Object.entries(meters)) {
+    const meter = byId(stage);
+    meter.parentElement.hidden = !counts.total;
+    meter.max = counts.total || 1;
+    meter.value = counts.done;
+  }
+  list.closest(".progress-list").hidden = !rows.length && !meters.send.total && !meters.receive.total;
+  byId("cancel-send").hidden = !meters.send.total;
+}
+
+function recordProgress(value) {
   if (!user) return;
-  const values = progress.get(value.Room) || {};
-  values[value.Stage] = value;
-  progress.set(value.Room, values);
+  if (value.Stage === "paused") {
+    const pause = pauses.get(value.Room);
+    if (pause) pause.state = "paused";
+    if (value.Room === selected) updatePause();
+    return;
+  }
+  if (!value.ID) {
+    if (value.Room === selected && value.Error) reportError(value.Error, value.Stage === "receive");
+    return;
+  }
+  if (sessions.has(value.Room) && value.Session !== sessions.get(value.Room)) return;
+  const key = transferKey(value);
+  const old = progress.get(key);
+  if (old && finished.has(old.Stage)) return;
+  if (value.Stage === "duplicate") {
+    progress.delete(key);
+  } else {
+    const p = { ...value, Name: value.Name || old?.Name, Updated: value.Updated || Date.now() };
+    if (p.Direction === "in") {
+      p.decrypted = value.Updated ? value.Done : (old?.decrypted ?? old?.Done ?? 0);
+    }
+    if (p.Stage === "failed" && p.Direction === "in") {
+      p.Error = /context canceled/i.test(value.Error) ? "" : labels.failed;
+    }
+    if (!p.Name && (p.Stage === "complete" || p.Stage === "sent")) progress.delete(key);
+    else progress.set(key, p);
+  }
   if (value.Room !== selected) return;
+  if (value.Direction === "in" && statusSource === selected) show("");
   updateProgress();
-  if (value.Error) show(value.Error, true);
-  if (value.Stage === "decrypt" && value.Done === value.Total) history(value.Room).catch(error => show(String(error), true));
-});
+  if (value.Stage === "complete") loadMessages(value.Room).catch(error => reportError(error));
+}
+
+window.runtime.EventsOn("progress", recordProgress);
 setInterval(() => {
-  if (user) refresh().catch(error => show(String(error), true));
+  if (!user) return;
+  updateProgress();
+  const session = generation;
+  refresh().catch(error => {
+    if (user && session === generation) reportError(error, false, true);
+  });
 }, 2500);

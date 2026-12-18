@@ -18,10 +18,12 @@ import (
 )
 
 type Progress struct {
-	Room        int64
-	Stage       string
-	Done, Total int
-	Error       string
+	ID, Session, Name, Direction string
+	Updated                      int64
+	Room                         int64
+	Stage                        string
+	Done, Total                  int
+	Error                        string
 }
 
 type Transfer struct {
@@ -38,6 +40,7 @@ type Transfer struct {
 type connection struct {
 	key                *dh.KeyPair
 	receiving, sending context.CancelFunc
+	resume             chan struct{}
 }
 
 func NewTransfer(ctx context.Context, api *API, history *History, user string, progress func(Progress)) *Transfer {
@@ -65,13 +68,18 @@ func (t *Transfer) Join(id int64) error {
 }
 
 func (t *Transfer) startReceiver(id int64, conn *connection) {
+	if conn.resume != nil {
+		close(conn.resume)
+		conn.resume = nil
+	}
 	if conn.receiving != nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(t.ctx)
 	conn.receiving = cancel
 	go func() {
-		err := t.receive(ctx, id, conn.key)
+		defer cancel()
+		err := t.receive(ctx, id, conn)
 		t.mu.Lock()
 		if ctx.Err() == nil && t.rooms[id] == conn {
 			conn.receiving = nil
@@ -85,8 +93,17 @@ func (t *Transfer) startReceiver(id int64, conn *connection) {
 }
 
 func (t *Transfer) Leave(id int64, both, closeRoom bool) error {
-	t.Cancel(id, "receive")
-	t.Cancel(id, "send")
+	t.mu.Lock()
+	if conn := t.rooms[id]; conn != nil {
+		if conn.receiving != nil {
+			conn.receiving()
+			conn.receiving = nil
+		}
+		if conn.sending != nil {
+			conn.sending()
+		}
+	}
+	t.mu.Unlock()
 	var err error
 	if closeRoom {
 		err = t.API.Close(t.ctx, id)
@@ -108,9 +125,8 @@ func (t *Transfer) Cancel(id int64, stage string) {
 	if conn == nil {
 		return
 	}
-	if stage == "receive" && conn.receiving != nil {
-		conn.receiving()
-		conn.receiving = nil
+	if stage == "receive" && conn.receiving != nil && conn.resume == nil {
+		conn.resume = make(chan struct{})
 	}
 	if stage == "send" && conn.sending != nil {
 		conn.sending()
@@ -132,7 +148,7 @@ func (t *Transfer) Disconnect() {
 	}
 }
 
-func (t *Transfer) Send(id int64, part chat.Part) error {
+func (t *Transfer) Send(id int64, part chat.Part) (result error) {
 	if len(part.Data) > chat.ChunkSize*chat.MaxChunks {
 		return errors.New("Размер файла превышает 32 МиБ")
 	}
@@ -168,28 +184,49 @@ func (t *Transfer) Send(id int64, part chat.Part) error {
 	msgID := hex.EncodeToString(identifier[:])
 	count := max(1, (len(part.Data)+chat.ChunkSize-1)/chat.ChunkSize)
 	sent := false
-	published := 0
+	attempted := false
+	outgoing := Progress{Room: id, ID: msgID, Session: room.Session, Name: part.Name, Direction: "out", Total: count}
 	defer func() {
-		if sent || published == 0 {
+		switch {
+		case result == nil:
+			outgoing.Stage = "sent"
+		case errors.Is(result, context.Canceled):
+			outgoing.Stage = "stopped"
+		default:
+			outgoing.Stage = "failed"
+		}
+		t.progress(outgoing)
+	}()
+	defer func() {
+		if sent || !attempted {
 			return
 		}
-		cleanup, cancel := context.WithTimeout(t.ctx, 3*time.Second)
+		cleanup, cancel := context.WithTimeout(t.ctx, 8*time.Second)
 		defer cancel()
 		fragment := chat.Fragment{ID: msgID, Session: room.Session, Count: 1}
-		_ = t.sendPart(cleanup, room, key, fragment, chat.Part{Kind: "cancel"})
+		if err := retryControl(cleanup, func(attempt context.Context) error {
+			return t.sendPart(attempt, room, key, fragment, chat.Part{Kind: "cancel"})
+		}); err != nil && t.ctx.Err() == nil {
+			outgoing.Error = "Не удалось сообщить собеседнику об отмене отправки."
+		}
 	}()
 
-	t.progress(Progress{Room: id, Stage: "encrypt", Total: count})
-	t.progress(Progress{Room: id, Stage: "send", Total: count})
+	outgoing.Stage = "encrypt"
+	t.progress(outgoing)
 	for index := 0; index < count; index++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		start := index * chat.ChunkSize
 		end := min(start+chat.ChunkSize, len(part.Data))
 		chunk := chat.Part{Name: part.Name, Kind: part.Kind, Data: part.Data[start:end]}
 		fragment := chat.Fragment{ID: msgID, Session: room.Session, Index: index, Count: count}
 		if err := t.sendPart(ctx, room, key, fragment, chunk); err != nil {
+			var uncertain *publishError
+			attempted = attempted || errors.As(err, &uncertain)
 			return err
 		}
-		published++
+		attempted = true
 	}
 	sent = true
 	return t.History.store(id, msgID, t.user, part)
@@ -200,6 +237,10 @@ func roomKey(pair *dh.KeyPair, room chat.Room, sender string) ([]byte, error) {
 		room.ID, room.Session, sender, room.Options.Algorithm, room.Options.Mode, room.Options.Padding)
 	return pair.DeriveKey(room.PeerPublic, info, 16)
 }
+
+type publishError struct{ error }
+
+func (e *publishError) Unwrap() error { return e.error }
 
 func (t *Transfer) sendPart(ctx context.Context, room chat.Room, key []byte, fragment chat.Fragment, part chat.Part) error {
 	algorithm, err := room.Options.Cipher()
@@ -230,20 +271,51 @@ func (t *Transfer) sendPart(ctx context.Context, room chat.Room, key []byte, fra
 	if err := cipher.EncryptContext(ctx, body, &fragment.Ciphertext); err != nil {
 		return err
 	}
+	p := Progress{Room: room.ID, Session: room.Session, ID: fragment.ID, Name: part.Name, Direction: "out", Stage: "send", Done: fragment.Index, Total: fragment.Count}
 	if part.Kind != "cancel" {
-		t.progress(Progress{Room: room.ID, Stage: "encrypt", Done: fragment.Index + 1, Total: fragment.Count})
+		t.progress(p)
 	}
-	if err := t.API.send(ctx, room.ID, fragment); err != nil {
-		return err
-	}
+	publishCtx := ctx
 	if part.Kind != "cancel" {
-		t.progress(Progress{Room: room.ID, Stage: "send", Done: fragment.Index + 1, Total: fragment.Count})
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		publishCtx = t.ctx
+	}
+	if err := t.API.send(publishCtx, room.ID, fragment); err != nil {
+		return &publishError{err}
+	}
+	if part.Kind != "cancel" && fragment.Index+1 < fragment.Count {
+		p.Stage = "encrypt"
+		p.Done++
+		t.progress(p)
 	}
 	return nil
 }
 
-func (t *Transfer) receive(ctx context.Context, id int64, pair *dh.KeyPair) error {
+func (t *Transfer) waitForResume(ctx context.Context, id int64, conn *connection) error {
 	for ctx.Err() == nil {
+		t.mu.Lock()
+		resume := conn.resume
+		t.mu.Unlock()
+		if resume == nil {
+			return ctx.Err()
+		}
+		t.progress(Progress{Room: id, Stage: "paused"})
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-resume:
+		}
+	}
+	return ctx.Err()
+}
+
+func (t *Transfer) receive(ctx context.Context, id int64, conn *connection) error {
+	for ctx.Err() == nil {
+		if err := t.waitForResume(ctx, id, conn); err != nil {
+			return err
+		}
 		room, err := t.API.Room(ctx, id)
 		if err != nil {
 			if stop := terminal(err); stop {
@@ -263,6 +335,9 @@ func (t *Transfer) receive(ctx context.Context, id int64, pair *dh.KeyPair) erro
 			}
 			continue
 		}
+		if err := t.waitForResume(ctx, id, conn); err != nil {
+			return err
+		}
 		delivery, err := t.API.receive(ctx, room)
 		if err != nil {
 			if terminal(err) {
@@ -276,8 +351,11 @@ func (t *Transfer) receive(ctx context.Context, id int64, pair *dh.KeyPair) erro
 		if delivery.Receipt == "" {
 			continue
 		}
-		if err := t.receivePart(ctx, room, pair, delivery); err != nil {
-			t.progress(Progress{Room: id, Stage: "decrypt", Error: err.Error()})
+		if err := t.receivePart(ctx, room, conn.key, delivery); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			t.progress(Progress{Room: id, ID: delivery.Fragment.ID, Session: room.Session, Direction: "in", Stage: "failed", Error: err.Error()})
 			if !pause(ctx) {
 				return ctx.Err()
 			}
@@ -288,7 +366,10 @@ func (t *Transfer) receive(ctx context.Context, id int64, pair *dh.KeyPair) erro
 
 func (t *Transfer) receivePart(ctx context.Context, room chat.Room, pair *dh.KeyPair, delivery chat.Delivery) error {
 	f := delivery.Fragment
-	t.progress(Progress{Room: room.ID, Stage: "receive", Done: f.Index + 1, Total: f.Count})
+	p := Progress{Room: room.ID, ID: f.ID, Direction: "in", Session: room.Session, Stage: "receive", Done: f.Index + 1, Total: f.Count}
+	if f.Count > 1 {
+		t.progress(p)
+	}
 	key, err := roomKey(pair, room, delivery.Sender)
 	if err != nil {
 		return err
@@ -301,6 +382,10 @@ func (t *Transfer) receivePart(ctx context.Context, room chat.Room, pair *dh.Key
 	if err != nil {
 		return err
 	}
+	if f.Count > 1 {
+		p.Stage = "decrypt"
+		t.progress(p)
+	}
 	var body []byte
 	var part chat.Part
 	if err := cipher.DecryptContext(ctx, f.Ciphertext, &body); err != nil {
@@ -308,15 +393,55 @@ func (t *Transfer) receivePart(ctx context.Context, room chat.Room, pair *dh.Key
 	}
 	err = json.Unmarshal(body, &part)
 	if err != nil || len(part.Data) > chat.ChunkSize || (part.Kind != "text" && part.Kind != "file" && part.Kind != "cancel") {
-		_ = t.API.ack(ctx, room.ID, delivery.Receipt)
+		_ = t.ack(ctx, room.ID, delivery.Receipt)
 		return errors.New("Повреждён фрагмент сообщения")
 	}
-	received, err := t.History.accept(room.ID, f.ID, delivery.Sender, f.Index, f.Count, part)
+	received, err := t.History.accept(room.ID, f.ID, delivery.Sender, room.Session, f.Index, f.Count, part)
 	if err != nil {
 		return err
 	}
-	t.progress(Progress{Room: room.ID, Stage: "decrypt", Done: received, Total: f.Count})
-	return t.API.ack(ctx, room.ID, delivery.Receipt)
+	p.Name = part.Name
+	p.Done = received
+	p.Updated = time.Now().UnixMilli()
+	switch {
+	case received == alreadyHandled:
+		p.Stage = "duplicate"
+	case part.Kind == "cancel":
+		p.Stage = "cancelled"
+	case received == f.Count:
+		p.Stage = "complete"
+	default:
+		p.Stage = "receive"
+	}
+	t.progress(p)
+	if err := t.ack(ctx, room.ID, delivery.Receipt); err != nil && ctx.Err() == nil {
+		t.progress(Progress{Room: room.ID, Stage: "ack", Error: "Не удалось подтвердить доставку. Возможна задержка получения."})
+	}
+	return ctx.Err()
+}
+
+func retryControl(ctx context.Context, call func(context.Context) error) error {
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := call(attemptCtx)
+		cancel()
+		var response apiError
+		if err == nil || attempt == 2 || (errors.As(err, &response) && response.status < 500 && response.status != 408 && response.status != 429) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * 200 * time.Millisecond):
+		}
+	}
+}
+
+func (t *Transfer) ack(ctx context.Context, room int64, receipt string) error {
+	return retryControl(ctx, func(attempt context.Context) error { return t.API.ack(attempt, room, receipt) })
 }
 
 func terminal(err error) bool {
