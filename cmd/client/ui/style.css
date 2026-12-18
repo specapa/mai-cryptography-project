@@ -19,6 +19,7 @@ input, select, textarea { width: 100%; min-width: 0; background: white; }
 button { background: #f0f5f9; cursor: pointer; }
 button:hover { background: #e2edf5; }
 button:disabled { opacity: .48; cursor: default; }
+#logout { background: #a12432; color: white; }
 .primary, .active { background: #126865; color: white; border-color: #126865; }
 .primary:hover, .active:hover { background: #0e5553; }
 .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
