@@ -77,6 +77,13 @@ func (a *API) call(ctx context.Context, method, path string, payload, result any
 		return err
 	}
 	defer reply.Body.Close()
+	if reply.StatusCode == http.StatusTooManyRequests {
+		message := "Слишком много запросов. Повторите попытку позже."
+		if seconds, err := strconv.Atoi(reply.Header.Get("Retry-After")); err == nil && seconds > 0 {
+			message = "Слишком много запросов. Повторите через " + strconv.Itoa(seconds) + " сек."
+		}
+		return apiError{reply.StatusCode, message}
+	}
 	if reply.StatusCode >= 300 {
 		message, _ := io.ReadAll(io.LimitReader(reply.Body, 1024))
 		return apiError{reply.StatusCode, strings.TrimSpace(string(message))}

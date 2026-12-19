@@ -7,8 +7,9 @@ import (
 	"regexp"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
 	"mai-cryptography-project/internal/chat"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 var loginPattern = regexp.MustCompile(`^[\pL\pN_.-]{1,40}$`)
@@ -22,7 +23,12 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Введите логин и пароль длиной до 72 байт")
 		return
 	}
+	if wait := s.limits.beginPassword(""); wait > 0 {
+		tooManyRequests(w, wait)
+		return
+	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
+	s.limits.endPassword("")
 	if err != nil {
 		fail(w, 500, "Ошибка хеширования пароля")
 		return
@@ -35,9 +41,28 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &input) {
 		return
 	}
+	if !loginPattern.MatchString(input.Login) || len(input.Password) == 0 || len(input.Password) > 72 {
+		fail(w, 401, "Неверный логин или пароль")
+		return
+	}
+	if wait := s.limits.beginPassword(input.Login); wait > 0 {
+		tooManyRequests(w, wait)
+		return
+	}
 	var hash []byte
 	err := s.db.QueryRow("SELECT password FROM users WHERE login = ?", input.Login).Scan(&hash)
-	if err != nil || bcrypt.CompareHashAndPassword(hash, []byte(input.Password)) != nil {
+	if errors.Is(err, sql.ErrNoRows) {
+		_, _ = bcrypt.GenerateFromPassword([]byte(input.Password), bcrypt.DefaultCost)
+	} else if err != nil {
+		s.limits.endPassword(input.Login)
+		fail(w, 500, "Ошибка базы данных")
+		return
+	} else {
+		err = bcrypt.CompareHashAndPassword(hash, []byte(input.Password))
+	}
+	s.limits.loginResult(input.Login, err == nil)
+	s.limits.endPassword(input.Login)
+	if err != nil {
 		fail(w, 401, "Неверный логин или пароль")
 		return
 	}
@@ -81,6 +106,10 @@ func (s *Server) contacts(w http.ResponseWriter, _ *http.Request, user string) {
 }
 
 func (s *Server) requestContact(w http.ResponseWriter, r *http.Request, user string) {
+	if wait := s.limits.takeRequest(user, r.Pattern); wait > 0 {
+		tooManyRequests(w, wait)
+		return
+	}
 	var input struct{ Login string }
 	if !decode(w, r, &input) {
 		return
@@ -157,6 +186,10 @@ func scanRoom(row interface{ Scan(...any) error }) (roomRecord, error) {
 }
 
 func (s *Server) createRoom(w http.ResponseWriter, r *http.Request, user string) {
+	if wait := s.limits.takeRequest(user, r.Pattern); wait > 0 {
+		tooManyRequests(w, wait)
+		return
+	}
 	var input struct {
 		Peer    string
 		Options chat.Options

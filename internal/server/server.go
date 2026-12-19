@@ -31,25 +31,33 @@ type liveRoom struct {
 type Server struct {
 	db     *sql.DB
 	broker *broker
+	limits *rateLimits
 	mu     sync.Mutex
 	tokens map[string]loginSession
 	live   map[int64]*liveRoom
 }
 
-func New(db *sql.DB, amqpURL string) (*Server, error) {
+func initStore(db *sql.DB) error {
 	_, err := db.Exec(`CREATE TABLE IF NOT EXISTS users(login TEXT PRIMARY KEY, password BLOB NOT NULL);
 		CREATE TABLE IF NOT EXISTS contacts(sender TEXT NOT NULL, recipient TEXT NOT NULL,
 			accepted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(sender,recipient));
 		CREATE TABLE IF NOT EXISTS rooms(id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL,
 			contact TEXT NOT NULL, algorithm TEXT NOT NULL, mode INTEGER NOT NULL, padding INTEGER NOT NULL);`)
-	if err != nil {
+	return err
+}
+
+func New(db *sql.DB, amqpURL string) (*Server, error) {
+	if err := initStore(db); err != nil {
 		return nil, err
 	}
 	broker, err := openBroker(amqpURL)
 	if err != nil {
 		return nil, err
 	}
-	return &Server{db: db, broker: broker, tokens: make(map[string]loginSession), live: make(map[int64]*liveRoom)}, nil
+	return &Server{
+		db: db, broker: broker, limits: newRateLimits(),
+		tokens: make(map[string]loginSession), live: make(map[int64]*liveRoom),
+	}, nil
 }
 
 func (s *Server) Close() error { return s.broker.conn.Close() }
