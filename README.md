@@ -42,3 +42,30 @@ macOS (Xcode Command Line Tools)
     ./chat-client
 
 Адрес в клиенте: http://127.0.0.1:8080
+
+# Как собрать под сервер
+
+| Архитектура сервера (`uname -m`) | `GOARCH` |
+|---|---|
+| x86_64 | `amd64` |
+| aarch64, arm64 | `arm64` |
+
+| ОС сервера | `GOOS` |
+|---|---|
+| Linux | `linux` |
+| Windows | `windows` |
+| macOS | `darwin` |
+
+Windows (в отдельном окне PowerShell)
+
+    $env:GOOS = "linux"
+    $env:CGO_ENABLED = "0"
+    $env:GOARCH = "amd64"
+    go build -buildvcs=false -o chat-server-linux-amd64 ./cmd/server
+    $env:GOARCH = "arm64"
+    go build -buildvcs=false -o chat-server-linux-arm64 ./cmd/server
+
+Linux / macOS
+
+    GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -buildvcs=false -o chat-server-linux-amd64 ./cmd/server
+    GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -buildvcs=false -o chat-server-linux-arm64 ./cmd/server
